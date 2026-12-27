@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>مکعب تمرکز</title>
+<meta name="claude:search" content="تایمر تمرکز با مکعب سه‌بعدی AR، آلارم تکان خوردن، امتیاز، سطح، رکورد روزانه و صدای آرام. Gamified AR focus timer with motion alarm.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#f3f4fa;--fg:#171a2b;--card:#fff;--ac:#5b4be8;--on:#fff;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0c0e1a;--fg:#eef;--card:#171a2e;--ac:#9d8cff;--on:#0c0e1a}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0c0e1a;--fg:#eef;--card:#171a2e;--ac:#9d8cff;--on:#0c0e1a}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 Tahoma,sans-serif;text-align:center}
+main{max-width:460px;margin:auto;padding:14px}
+.card{background:var(--card);border-radius:18px;padding:12px;margin:10px 0}
+button,input,select{font:inherit;border-radius:12px;padding:10px;margin:4px 0;width:100%;box-sizing:border-box;border:1px solid var(--ac);background:var(--card);color:var(--fg)}
+button.p{background:var(--ac);color:var(--on)}
+.row{display:flex;gap:6px}
+#stage{position:relative;aspect-ratio:3/4;border-radius:18px;overflow:hidden;background:#000}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%!important;height:100%!important;object-fit:cover}
+#time{font-size:64px;direction:ltr;margin:4px}
+progress{width:100%;accent-color:var(--ac)}
+#xr{position:fixed;inset:auto 16px 40px;z-index:5;color:#fff;text-shadow:0 0 6px #000}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h2>🧊 مکعب تمرکز</h2>
+<div class="card" id="stats"></div>
+<p id="msg">تنظیم کن و جای گوشی را انتخاب کن.</p>
+<div id="setup" class="card">
+ <input id="goal" placeholder="هدف این جلسه چیست؟">
+ <div class="row"><button data-m="25">۲۵ دقیقه</button><button data-m="50">۵۰</button><button data-m="90">۹۰</button></div>
+ <label>دقیقه<input id="min" type="number" min="1" value="90"></label>
+ <select id="mode"><option value="2.5">آسان (۵ ثانیه فرصت برگرداندن)</option><option value="1.3" selected>معمولی (۵ ثانیه فرصت)</option><option value="0.8">سخت‌گیر (بدون فرصت، امتیاز دوبرابر)</option></select>
+ <select id="noise"><option value="">بدون صدا</option><option value="brown">صدای آبشار</option><option value="white">نویز سفید</option></select>
+ <button class="p" id="place">📷 گذاشتن مکعب AR</button>
+</div>
+<div id="stage" hidden></div>
+<div id="run" class="card" hidden><div id="time"></div><progress id="bar" max="1" value="0"></progress></div>
+<button class="p" id="ok" hidden>✅ تأیید جا و شروع</button>
+<button id="stop" hidden>انصراف</button>
+<div class="card" id="log"></div>
+</main>
+<div id="xr" hidden><p id="xm">گوشی را آرام بچرخان تا حلقه روی سطح بیاید، بعد بزن.</p><button class="p" id="xb">گذاشتن مکعب</button></div>
+<script>
+const $=i=>document.getElementById(i),say=t=>{$('msg').textContent=t;$('xm').textContent=t};
+let data={xp:0,days:[],log:[]};try{data=JSON.parse(localStorage.getItem('cube'))||data}catch(e){}
+const save=()=>{try{localStorage.setItem('cube',JSON.stringify(data))}catch(e){}};
+const level=()=>Math.floor(Math.sqrt(data.xp/50))+1,hue=()=>[.7,.5,.33,.12,.92][(level()-1)%5];
+function stats(){let n=0,d=new Date();if(!data.days.includes(d.toDateString()))d.setDate(d.getDate()-1);
+ while(data.days.includes(d.toDateString())){n++;d.setDate(d.getDate()-1)}
+ $('stats').textContent=`⭐ سطح ${level()} · ${data.xp} امتیاز · 🔥 ${n} روز پیاپی`;
+ $('log').textContent='';for(const l of data.log.slice(-5).reverse()){const p=document.createElement('div');p.textContent=l;$('log').append(p)}}
+stats();
+let R,scene,cam,cube,ring,stream,session,placed=false,raf,quat=null,xrOK=false,hit,src;
+navigator.xr&&navigator.xr.isSessionSupported('immersive-ar').then(v=>xrOK=v).catch(()=>{});
+function build(){if(R)return;R=new THREE.WebGLRenderer({alpha:true,antialias:true});R.setSize(360,480,false);
+ scene=new THREE.Scene();cam=new THREE.PerspectiveCamera(65,.75,.01,30);
+ const geo=new THREE.BoxGeometry(.16,.16,.16);
+ cube=new THREE.Mesh(geo,new THREE.MeshNormalMaterial({transparent:true,opacity:.55}));
+ cube.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo),new THREE.LineBasicMaterial()));
+ ring=new THREE.Mesh(new THREE.RingGeometry(.09,.11,40).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({side:2}));
+ scene.add(cube,ring)}
+function spin(t){cube.rotation.y=t/900;cube.children[0].material.color.setHSL(hue(),1,.6);ring.scale.setScalar(1+Math.sin(t/250)*.1)}
+function orient(e){if(e.alpha===null)return;const d=Math.PI/180,o=(screen.orientation?screen.orientation.angle:0)*d;
+ quat=new THREE.Quaternion().setFromEuler(new THREE.Euler(e.beta*d,e.alpha*d,-e.gamma*d,'YXZ'));
+ quat.multiply(new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2)).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-o))}
+async function allow(n){try{const p=window.claude&&await claude.use('permissions');p&&await p.request([n])}catch(e){}}
+$('place').onclick=async()=>{
+ audio();build();placed=false;cube.visible=ring.visible=false;
+ try{if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission)await DeviceMotionEvent.requestPermission();
+  if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+ if(xrOK){try{return await startXR()}catch(e){xrOK=false}}
+ await allow('camera');await allow('motion');
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}})}catch(e){return say('دوربین در دسترس نیست. لینک را در Chrome یا Safari باز کن و اجازه بده.')}
+ const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=stream;v.play();
+ $('stage').replaceChildren(v,R.domElement);$('stage').hidden=false;$('setup').hidden=true;$('stop').hidden=false;
+ addEventListener('deviceorientation',orient);say('گوشی را به سمت جای موردنظر بگیر و روی تصویر بزن. بعد بچرخان؛ مکعب همان‌جا می‌ماند.');
+ R.domElement.onclick=()=>{cube.position.set(0,0,-.8);if(quat)cube.position.applyQuaternion(quat);
+  ring.position.copy(cube.position);ring.position.y-=.08;cube.visible=ring.visible=placed=true;$('ok').hidden=false};
+ (function loop(t){raf=requestAnimationFrame(loop);if(quat)cam.quaternion.copy(quat);spin(t||0);R.render(scene,cam)})()};
+async function startXR(){
+ session=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:document.body}});
+ R.xr.enabled=true;R.xr.setReferenceSpaceType('local');await R.xr.setSession(session);
+ src=await session.requestHitTestSource({space:await session.requestReferenceSpace('viewer')});
+ document.querySelector('main').hidden=true;$('xr').hidden=false;$('xb').hidden=false;
+ document.body.style.background='transparent';say('گوشی را آرام بچرخان تا حلقه روی سطح بیاید.');
+ session.onend=()=>{session=null;R.xr.enabled=false;R.setAnimationLoop(null);document.querySelector('main').hidden=false;$('xr').hidden=true;document.body.style.background=''};
+ R.setAnimationLoop((t,f)=>{spin(t);const sp=R.xr.getReferenceSpace();
+  if(f&&!placed){const h=f.getHitTestResults(src)[0];ring.visible=!!h;if(h){hit=h.getPose(sp).transform.position;ring.position.copy(hit)}}
+  if(f&&placed){const p=f.getViewerPose(sp);if(p&&p.transform.position.y-hit.y<.15&&Math.hypot(p.transform.position.x-hit.x,p.transform.position.z-hit.z)<.2){session.end();begin()}}
+  R.render(scene,cam)})}
+$('xb').onclick=()=>{if(!ring.visible)return;placed=true;cube.position.copy(ring.position);cube.position.y+=.08;cube.visible=true;$('xb').textContent='رسیدم، شروع کن';say('حالا گوشی را ببر داخل مکعب و روی سطح بگذار.');$('xb').onclick=()=>{session.end();begin()}};
+let ac,noiseSrc;
+function audio(){ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume()}
+function beep(f=880,len=.3){const o=ac.createOscillator();o.frequency.value=f;o.connect(ac.destination);o.start();o.stop(ac.currentTime+len)}
+function noise(k){if(!k)return;const b=ac.createBuffer(1,ac.sampleRate*4,ac.sampleRate),a=b.getChannelData(0);let l=0;
+ for(let i=0;i<a.length;i++){const w=Math.random()*2-1;l=(l+.02*w)/1.02;a[i]=k==='brown'?l*1.5:w*.08}
+ noiseSrc=ac.createBufferSource();noiseSrc.buffer=b;noiseSrc.loop=true;noiseSrc.connect(ac.destination);noiseSrc.start()}
+function closeCam(){cancelAnimationFrame(raf);removeEventListener('deviceorientation',orient);stream&&stream.getTracks().forEach(t=>t.stop());stream=null;$('stage').hidden=true;$('ok').hidden=true}
+let S=null,tick,lock;
+async function begin(){closeCam();const mins=Math.max(1,+$('min').value||90);
+ S={mins,limit:+$('mode').value,base:null,hits:0,warn:0,arm:Date.now()+8000,end:Date.now()+8000+mins*6e4,seen:false};
+ $('setup').hidden=true;$('run').hidden=false;$('stop').hidden=false;say('۸ ثانیه فرصت داری گوشی را ثابت بگذاری.');
+ addEventListener('devicemotion',move);tick=setInterval(step,500);
+ try{lock=await navigator.wakeLock.request('screen')}catch(e){say('قفل خودکار صفحه را خاموش کن. ۸ ثانیه فرصت داری گوشی را بگذاری.')}}
+$('ok').onclick=begin;
+function move(e){const a=e.accelerationIncludingGravity;if(!S||!a||a.x===null)return;S.seen=true;if(Date.now()<S.arm)return;
+ if(!S.base){S.base=[a.x,a.y,a.z];say('🔒 تمرکز شروع شد'+($('goal').value?': '+$('goal').value:''));beep(1200);noise($('noise').value);return}
+ const off=Math.hypot(a.x-S.base[0],a.y-S.base[1],a.z-S.base[2])>S.limit;S.hits=off?S.hits+1:0;
+ if(S.hits>=3&&!S.warn){if(S.limit<1)return end(false);S.warn=Date.now()+5000;say('⚠️ گوشی را برگردان سر جایش!')}
+ if(S.warn&&!off&&++S.calm>20){S.warn=0;say('👍 برگشت. ادامه بده.')}
+ if(off)S.calm=0}
+function step(){const now=Date.now();if(!S.seen&&now>S.arm){stop();return say('حسگر حرکت کار نمی‌کند. لینک را در مرورگر گوشی باز کن.')}
+ if(S.warn){beep(600,.2);navigator.vibrate&&navigator.vibrate(200);if(now>S.warn)return end(false)}
+ const s=Math.max(0,Math.ceil((S.end-Math.max(now,S.arm))/1000));$('time').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+ $('bar').value=1-s/(S.mins*60);if(!s)end(true)}
+function end(win){const m=S.mins,x=win?m*(S.limit<1?2:1):0,g=$('goal').value;
+ data.xp+=x;if(win&&!data.days.includes(new Date().toDateString()))data.days.push(new Date().toDateString());
+ data.log.push(`${win?'✅':'❌'} ${m} دقیقه ${g}`);data.log=data.log.slice(-30);save();stop();stats();
+ if(win){[523,659,784].forEach((f,i)=>setTimeout(()=>beep(f),i*250));say(`🎉 آفرین! ${x} امتیاز گرفتی.`)}
+ else{[0,1,2,3,4,5].forEach(i=>setTimeout(()=>beep(i%2?500:950),i*350));say('🚨 گوشی برداشته شد؛ تایمر قطع شد.')}}
+function stop(){clearInterval(tick);removeEventListener('devicemotion',move);S=null;noiseSrc&&noiseSrc.stop();noiseSrc=null;lock&&lock.release().catch(()=>{});lock=null;
+ closeCam();$('run').hidden=true;$('stop').hidden=true;$('setup').hidden=false}
+$('stop').onclick=()=>{stop();say('لغو شد.')};
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>$('min').value=b.dataset.m);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&S&&S.base)end(false)});
+</script>
+</body>
+</html>
